@@ -1,0 +1,107 @@
+{
+  "entities": {
+    "Order": {
+      "title": "Order",
+      "description": "Patient pharmacy medication order for home delivery or branch pickup",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 30 },
+        "address": { "type": "string", "maxLength": 300 },
+        "branchId": { "type": "string", "maxLength": 64 },
+        "branchName": { "type": "string", "maxLength": 160 },
+        "items": { "type": "array" },
+        "total": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "paymentMethod": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "customerName", "customerPhone", "status"]
+    },
+    "Prescription": {
+      "title": "Prescription",
+      "description": "Uploaded medical prescription for pharmacist clinical verification and fulfillment",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "patientName": { "type": "string", "maxLength": 120 },
+        "patientPhone": { "type": "string", "maxLength": 30 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "imageUrl": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "patientPhone", "status"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Patient consultation thread via BenDa ChaT & BenDa 12 with El-Bendary clinical pharmacists",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "customer": { "type": "string", "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 30 },
+        "channel": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "maxLength": 40 },
+        "assignee": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "customer", "channel", "status"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual message in BenDa ChaT clinical consultation thread",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "conversationId": { "type": "string", "maxLength": 64 },
+        "sender": { "type": "string", "maxLength": 120 },
+        "text": { "type": "string", "maxLength": 4000 },
+        "timestamp": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "conversationId", "sender", "text"]
+    },
+    "PharmacyLicense": {
+      "title": "PharmacyLicense",
+      "description": "Uploaded official pharmacy license document and registration metadata",
+      "type": "object",
+      "properties": {
+        "licenseNumber": { "type": "string", "maxLength": 64 },
+        "holderName": { "type": "string", "maxLength": 160 },
+        "authorityName": { "type": "string", "maxLength": 160 },
+        "governorate": { "type": "string", "maxLength": 100 },
+        "fileName": { "type": "string", "maxLength": 200 },
+        "uploadedAt": { "type": "string", "maxLength": 64 },
+        "uploadedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["licenseNumber", "holderName", "uploadedAt"]
+    }
+  },
+  "firestore": {
+    "/orders/{orderId}": {
+      "schema": "Order",
+      "description": "Collection of patient orders"
+    },
+    "/prescriptions/{prescriptionId}": {
+      "schema": "Prescription",
+      "description": "Collection of uploaded prescriptions"
+    },
+    "/conversations/{conversationId}": {
+      "schema": "Conversation",
+      "description": "Collection of BenDa ChaT patient consultation threads"
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": "ChatMessage",
+      "description": "Subcollection of messages per consultation"
+    },
+    "/pharmacy_settings/{docId}": {
+      "schema": "PharmacyLicense",
+      "description": "Pharmacy configuration including uploaded official license metadata"
+    }
+  }
+}

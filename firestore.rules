@@ -1,0 +1,132 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Helper functions
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true && (
+          request.auth.token.email == 'mostafaelmourabea@gmail.com' ||
+          request.auth.token.email == 'm.elmourabea@gmail.com'
+        );
+    }
+
+    function isStaff() {
+      return isSuperAdmin() || (
+        isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        request.auth.token.email.matches('^admin([1-9]|[1-9][0-9]|1[0-9][0-9]|200)?@bendaryph\\.com$')
+      );
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll(['id', 'customerName', 'customerPhone', 'status']) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 64 &&
+        data.customerName is string && data.customerName.size() > 0 && data.customerName.size() <= 120 &&
+        data.customerPhone is string && data.customerPhone.size() > 0 && data.customerPhone.size() <= 30 &&
+        data.status is string && data.status.size() <= 40 &&
+        (!('userId' in data) || data.userId == null || (data.userId is string && data.userId.size() <= 128 && (!isSignedIn() || data.userId == request.auth.uid || isStaff())));
+    }
+
+    function isValidPrescription(data) {
+      return data.keys().hasAll(['id', 'patientPhone', 'status']) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 64 &&
+        data.patientPhone is string && data.patientPhone.size() > 0 && data.patientPhone.size() <= 30 &&
+        data.status is string && data.status.size() <= 40 &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000)) &&
+        (!('userId' in data) || data.userId == null || (data.userId is string && data.userId.size() <= 128 && (!isSignedIn() || data.userId == request.auth.uid || isStaff())));
+    }
+
+    function isValidConversation(data) {
+      return data.keys().hasAll(['id', 'customer', 'channel', 'status']) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 64 &&
+        data.customer is string && data.customer.size() > 0 && data.customer.size() <= 120 &&
+        data.channel is string && data.channel.size() <= 40 &&
+        data.status is string && data.status.size() <= 40;
+    }
+
+    function isValidChatMessage(data) {
+      return data.keys().hasAll(['id', 'conversationId', 'sender', 'text']) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 64 &&
+        data.conversationId is string && data.conversationId.size() > 0 && data.conversationId.size() <= 64 &&
+        data.sender is string && data.sender.size() > 0 && data.sender.size() <= 120 &&
+        data.text is string && data.text.size() <= 4000;
+    }
+
+    function isValidLicense(data) {
+      return data.keys().hasAll(['licenseNumber', 'holderName', 'uploadedAt']) &&
+        data.licenseNumber is string && data.licenseNumber.size() > 0 && data.licenseNumber.size() <= 64 &&
+        data.holderName is string && data.holderName.size() > 0 && data.holderName.size() <= 160 &&
+        data.uploadedAt is string && data.uploadedAt.size() <= 64;
+    }
+
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Health / Connection test document
+    match /test/connection {
+      allow read: if true;
+    }
+
+    // Pharmacy license and site settings (publicly readable if uploaded; ONLY staff/super admin can upload, modify, or delete)
+    match /pharmacy_settings/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if isStaff();
+      allow create, update: if isValidId(docId) && isStaff() && (isSuperAdmin() || isValidLicense(incoming()));
+      allow delete: if isValidId(docId) && isStaff();
+    }
+
+    // Patient medication orders (single-doc get by tracking ID allowed; staff/super admin can manage all)
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId);
+      allow list: if isStaff() || (isSignedIn() && existing().userId == request.auth.uid);
+      allow create: if isValidId(orderId) && isValidOrder(incoming());
+      allow update: if isValidId(orderId) && isStaff() && (isSuperAdmin() || isValidOrder(incoming()));
+      allow delete: if isValidId(orderId) && isStaff();
+    }
+
+    // Uploaded prescriptions
+    match /prescriptions/{prescriptionId} {
+      allow get: if isValidId(prescriptionId) && (isStaff() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isStaff() || (isSignedIn() && existing().userId == request.auth.uid);
+      allow create: if isValidId(prescriptionId) && isValidPrescription(incoming());
+      allow update: if isValidId(prescriptionId) && isStaff() && (isSuperAdmin() || isValidPrescription(incoming()));
+      allow delete: if isValidId(prescriptionId) && isStaff();
+    }
+
+    // Patient consultations (BenDa ChaT)
+    match /conversations/{conversationId} {
+      allow get: if isValidId(conversationId);
+      allow list: if isStaff() || (isSignedIn() && existing().userId == request.auth.uid);
+      allow create, update: if isValidId(conversationId) && (isSuperAdmin() || isValidConversation(incoming()));
+      allow delete: if isValidId(conversationId) && isStaff();
+
+      match /messages/{messageId} {
+        allow get: if isValidId(messageId);
+        allow list: if isStaff() || (isSignedIn() && get(/databases/$(database)/documents/conversations/$(conversationId)).data.userId == request.auth.uid);
+        allow create: if isValidId(messageId) && (isSuperAdmin() || isValidChatMessage(incoming())) &&
+          exists(/databases/$(database)/documents/conversations/$(conversationId));
+        allow update, delete: if isValidId(messageId) && isStaff();
+      }
+    }
+  }
+}
