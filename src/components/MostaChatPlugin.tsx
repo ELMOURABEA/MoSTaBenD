@@ -27,7 +27,7 @@ export const MostaChatPlugin: React.FC<MostaChatPluginProps> = ({
   onClose,
   onAddToCart,
   prefilledQuery = '',
-  patientName = 'المريض',
+  patientName = 'فندم',
   initialChannel = 'web',
   onOpenLiveVoice,
   onOpenBenDa12
