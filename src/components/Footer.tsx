@@ -309,7 +309,12 @@ export const Footer: React.FC<FooterProps> = ({
 
         {/* Copyright & DevOps Credit */}
         <div className="text-center space-y-1.5 text-[11px] text-slate-500 pt-4 border-t border-slate-800">
-          <div>© {new Date().getFullYear()} صيدليات البنداري الرقمية. جميع الحقوق محفوظة</div>
+          <div>
+            © {new Date().getFullYear()} صيدليات البنداري الرقمية. جميع الحقوق محفوظة •{' '}
+            <a href="https://bendaryph.com" className="text-slate-300 hover:text-amber-300 font-mono">
+              bendaryph.com
+            </a>
+          </div>
           <div className="font-mono text-amber-400 font-bold text-xs tracking-wider">
             Powered by BenDa ChaT® &amp; BenDa 12 | El-Bendary Pharmacies
           </div>

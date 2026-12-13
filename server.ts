@@ -16,8 +16,48 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
+const PRIMARY_DOMAIN = 'https://bendaryph.com';
+const ASSIGNED_DOMAINS = [
+  'https://bendaryph.com',
+  'https://www.bendaryph.com',
+  ...(process.env.APP_URL ? [process.env.APP_URL] : [])
+];
 
+app.set('trust proxy', true);
 app.use(express.json({ limit: '30mb' }));
+
+// CORS headers supporting bendaryph.com, www.bendaryph.com, and preview/local origins
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (
+    origin &&
+    (ASSIGNED_DOMAINS.includes(origin) ||
+      origin.endsWith('.run.app') ||
+      origin.startsWith('http://localhost') ||
+      origin.startsWith('http://127.0.0.1'))
+  ) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  }
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(204);
+  }
+  next();
+});
+
+app.get('/robots.txt', (_req: Request, res: Response) => {
+  res.type('text/plain').send(
+    `User-agent: *\nAllow: /\nSitemap: ${PRIMARY_DOMAIN}/sitemap.xml\n`
+  );
+});
+
+app.get('/sitemap.xml', (_req: Request, res: Response) => {
+  res.type('application/xml').send(
+    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n  <url><loc>https://bendaryph.com/</loc><priority>1.0</priority></url>\n  <url><loc>https://www.bendaryph.com/</loc><priority>0.9</priority></url>\n</urlset>\n`
+  );
+});
 
 // Module-level Gemini clients (Standard & Live v1beta)
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
@@ -189,6 +229,8 @@ app.get('/api/health', (_req: Request, res: Response) => {
     ecosystem: 'El-Bendary Pharmacies Egypt',
     environment: 'production',
     mode: 'official-production',
+    primaryDomain: PRIMARY_DOMAIN,
+    assignedDomains: ['https://bendaryph.com', 'https://www.bendaryph.com'],
     timestamp: new Date().toISOString(),
     uptimeSeconds: Math.round(process.uptime()),
     responseTimeMs: Date.now() - started,

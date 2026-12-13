@@ -58,7 +58,7 @@ export const BenDa12Modal: React.FC<BenDa12ModalProps> = ({
   if (!isOpen) return null;
 
   const selectedBranch = pharmacyBranches.find((b) => b.id === selectedBranchId) || pharmacyBranches[0];
-  const qrPayload = `https://elbendary.app/benda-v6-qr?branch=${selectedBranch.id}&hotline=01200400094`;
+  const qrPayload = `https://bendaryph.com/benda-v6-qr?branch=${selectedBranch.id}&hotline=01200400094`;
 
   // Deterministic clean QR grid based on branch id
   const qrCells = Array.from({ length: 11 * 11 }, (_, idx) => {
