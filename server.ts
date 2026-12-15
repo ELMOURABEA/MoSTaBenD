@@ -26,13 +26,14 @@ const ASSIGNED_DOMAINS = [
 app.set('trust proxy', true);
 app.use(express.json({ limit: '30mb' }));
 
-// CORS headers supporting bendaryph.com, www.bendaryph.com, and preview/local origins
+// CORS headers supporting bendaryph.com, www.bendaryph.com, Vercel deployments, and preview/local origins
 app.use((req, res, next) => {
   const origin = req.headers.origin;
   if (
     origin &&
     (ASSIGNED_DOMAINS.includes(origin) ||
       origin.endsWith('.run.app') ||
+      origin.endsWith('.vercel.app') ||
       origin.startsWith('http://localhost') ||
       origin.startsWith('http://127.0.0.1'))
   ) {
@@ -43,6 +44,20 @@ app.use((req, res, next) => {
   }
   if (req.method === 'OPTIONS') {
     return res.sendStatus(204);
+  }
+  next();
+});
+
+// Normalize request URL for Vercel Serverless Functions if stripped of /api prefix
+app.use((req, _res, next) => {
+  if (
+    req.url &&
+    !req.url.startsWith('/api') &&
+    req.url !== '/robots.txt' &&
+    req.url !== '/sitemap.xml' &&
+    !req.url.startsWith('/assets/')
+  ) {
+    req.url = '/api' + (req.url.startsWith('/') ? req.url : '/' + req.url);
   }
   next();
 });
@@ -162,12 +177,18 @@ function normalizeUploadedRow(row: Record<string, unknown>, idx: number, idPrefi
 }
 
 function loadBundledMostaPharmCatalog(): Product[] {
-  const catalogPath = path.join(__dirname, 'public', 'assets', 'aistudio', 'Mosta_Pharm_Full_Products_Catalog_73abe69d.json');
+  const candidatePaths = [
+    path.join(__dirname, 'public', 'assets', 'aistudio', 'Mosta_Pharm_Full_Products_Catalog_73abe69d.json'),
+    path.join(process.cwd(), 'public', 'assets', 'aistudio', 'Mosta_Pharm_Full_Products_Catalog_73abe69d.json'),
+    path.join(__dirname, '..', 'public', 'assets', 'aistudio', 'Mosta_Pharm_Full_Products_Catalog_73abe69d.json'),
+    path.join(process.cwd(), 'dist', 'assets', 'aistudio', 'Mosta_Pharm_Full_Products_Catalog_73abe69d.json')
+  ];
+  const catalogPath = candidatePaths.find((p) => fs.existsSync(p));
   const seenSkus = new Set<string>(catalogProducts.map((p) => p.sku.toLowerCase()));
   const combined: Product[] = [...catalogProducts];
 
   try {
-    if (fs.existsSync(catalogPath)) {
+    if (catalogPath && fs.existsSync(catalogPath)) {
       const rawText = fs.readFileSync(catalogPath, 'utf-8');
       const parsed = JSON.parse(rawText);
       if (Array.isArray(parsed)) {
@@ -781,4 +802,11 @@ async function startServer() {
   });
 }
 
-startServer();
+// Export Express app for Vercel Serverless Function deployment and test runners
+export default app;
+export { app, startServer };
+
+// Auto-start server when executed directly (not in Vercel serverless environment)
+if (!process.env.VERCEL) {
+  startServer();
+}
