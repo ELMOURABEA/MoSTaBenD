@@ -22,6 +22,9 @@
   --color-mostaa-700: #047857;
   --color-mostaa-800: #065f46;
   --color-mostaa-900: #064e3b;
+
+  --font-sans: 'Cairo Variable', 'Plus Jakarta Sans Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Cairo Variable', monospace;
 }
 
 /* Base Body Transition */

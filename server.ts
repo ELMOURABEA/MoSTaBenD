@@ -1,4 +1,4 @@
-import express, { Request, Response } from 'express';
+import express, { Request, Response, NextFunction } from 'express';
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
@@ -6,6 +6,7 @@ import dotenv from 'dotenv';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GoogleGenAI, Modality } from '@google/genai';
+import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { initialBenDaState, catalogProducts, pharmacyBranches } from './src/data/pharmacyData.ts';
 import type { Product, Order, PharmacyLicense } from './src/types/pharmacy.ts';
 
@@ -22,20 +23,82 @@ const ASSIGNED_DOMAINS = [
   'https://www.bendaryph.com',
   ...(process.env.APP_URL ? [process.env.APP_URL] : [])
 ];
+const PROJECT_DEPLOYMENT_ORIGIN = /^https:\/\/mostabend-main[a-z0-9-]*\.vercel\.app$/;
+const LOCAL_ORIGIN = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 
+// Staff allowlist mirrors firestore.rules: verified Google account with a staff email is required
+const FIREBASE_PROJECT_ID = 'el-bendary-pharmacies-512113';
+const SUPER_ADMIN_EMAILS = ['mostafaelmourabea@gmail.com', 'm.elmourabea@gmail.com'];
+const STAFF_EMAIL_PATTERN = /^admin([1-9]|[1-9][0-9]|1[0-9][0-9]|200)@bendaryph\.com$/;
+const firebaseJwks = createRemoteJWKSet(
+  new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com')
+);
+
+function isStaffEmail(email: string): boolean {
+  const clean = email.trim().toLowerCase();
+  return (
+    SUPER_ADMIN_EMAILS.includes(clean) ||
+    clean === 'admin@bendaryph.com' ||
+    STAFF_EMAIL_PATTERN.test(clean)
+  );
+}
+
+async function getStaffIdentity(req: Request): Promise<{ uid: string; email: string } | null> {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!token) return null;
+  try {
+    const { payload } = await jwtVerify(token, firebaseJwks, {
+      issuer: `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`,
+      audience: FIREBASE_PROJECT_ID,
+      algorithms: ['RS256']
+    });
+    const email = typeof payload.email === 'string' ? payload.email : '';
+    if (!email || payload.email_verified !== true || !isStaffEmail(email)) return null;
+    return { uid: String(payload.sub || ''), email };
+  } catch {
+    return null;
+  }
+}
+
+// Fail closed: privileged routes require a verified Firebase ID token for a staff email
+async function requireStaff(req: Request, res: Response, next: NextFunction) {
+  const staff = await getStaffIdentity(req);
+  if (!staff) {
+    return res.status(401).json({ error: 'staff_authentication_required' });
+  }
+  res.locals.staff = staff;
+  next();
+}
+
+// Per-instance throttling for costly or write endpoints (Vercel WAF rate limiting is a Pro feature)
+const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function rateLimitRule(req: Request): { bucket: string; limit: number; windowMs: number } {
+  if (req.path === '/api/ai/chat' || req.path === '/api/ai/maps') {
+    return { bucket: 'ai', limit: 20, windowMs: 10 * 60 * 1000 };
+  }
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+    return { bucket: 'read', limit: 600, windowMs: 60 * 1000 };
+  }
+  if (req.path.startsWith('/api/products') || req.path.startsWith('/api/license')) {
+    return { bucket: 'upload', limit: 20, windowMs: 10 * 60 * 1000 };
+  }
+  return { bucket: 'write', limit: 60, windowMs: 10 * 60 * 1000 };
+}
+
+app.disable('x-powered-by');
 app.set('trust proxy', true);
-app.use(express.json({ limit: '30mb' }));
+app.use(express.json({ limit: '15mb' }));
 
-// CORS headers supporting bendaryph.com, www.bendaryph.com, Vercel deployments, and preview/local origins
+// CORS headers for bendaryph.com, www.bendaryph.com, project deployments, and local dev
 app.use((req, res, next) => {
   const origin = req.headers.origin;
   if (
     origin &&
     (ASSIGNED_DOMAINS.includes(origin) ||
-      origin.endsWith('.run.app') ||
-      origin.endsWith('.vercel.app') ||
-      origin.startsWith('http://localhost') ||
-      origin.startsWith('http://127.0.0.1'))
+      PROJECT_DEPLOYMENT_ORIGIN.test(origin) ||
+      LOCAL_ORIGIN.test(origin))
   ) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
@@ -48,17 +111,55 @@ app.use((req, res, next) => {
   next();
 });
 
-// Normalize request URL for Vercel Serverless Functions if stripped of /api prefix
+// On Vercel, API requests reach the function through a rewrite that can arrive without the /api prefix.
+// Locally the same Express app also serves Vite modules and static files, so only rewrite on Vercel.
 app.use((req, _res, next) => {
+  const url = req.url || '/';
   if (
-    req.url &&
-    !req.url.startsWith('/api') &&
-    req.url !== '/robots.txt' &&
-    req.url !== '/sitemap.xml' &&
-    !req.url.startsWith('/assets/')
+    process.env.VERCEL &&
+    !url.startsWith('/api') &&
+    url !== '/robots.txt' &&
+    url !== '/sitemap.xml'
   ) {
-    req.url = '/api' + (req.url.startsWith('/') ? req.url : '/' + req.url);
+    req.url = '/api' + (url.startsWith('/') ? url : '/' + url);
   }
+  next();
+});
+
+app.use((req, res, next) => {
+  if (req.method === 'GET' && req.path === '/api/products') {
+    res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=300');
+  } else if (req.method === 'GET' && req.path === '/api/branches') {
+    res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=3600, stale-while-revalidate=3600');
+  } else {
+    res.setHeader('Cache-Control', 'no-store');
+  }
+  next();
+});
+
+app.use((req, res, next) => {
+  if (req.path === '/api/health' || req.path === '/api/health/live' || req.path === '/api/health/ready') {
+    return next();
+  }
+  const rule = rateLimitRule(req);
+  const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+  const key = `${rule.bucket}:${ip}`;
+  const now = Date.now();
+  if (rateLimitBuckets.size > 10000) {
+    for (const [bucketKey, entry] of rateLimitBuckets) {
+      if (entry.resetAt <= now) rateLimitBuckets.delete(bucketKey);
+    }
+  }
+  const entry = rateLimitBuckets.get(key);
+  if (!entry || entry.resetAt <= now) {
+    rateLimitBuckets.set(key, { count: 1, resetAt: now + rule.windowMs });
+    return next();
+  }
+  if (entry.count >= rule.limit) {
+    res.setHeader('Retry-After', String(Math.max(1, Math.ceil((entry.resetAt - now) / 1000))));
+    return res.status(429).json({ error: 'too_many_requests' });
+  }
+  entry.count += 1;
   next();
 });
 
@@ -240,6 +341,24 @@ const serverOrders: Order[] = [
 ];
 const serverPrescriptions: any[] = [];
 
+const PAYMENT_METHODS: Order['paymentMethod'][] = [
+  'cash_on_delivery',
+  'credit_card',
+  'instapay_vodafone',
+  'insurance'
+];
+const COUPON_RATES: Record<string, number> = { BENDARY10: 0.1, DUAYA20: 0.2 };
+const MAX_ORDER_ITEMS = 50;
+const MAX_ITEM_QUANTITY = 20;
+
+function roundMoney(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function sanitizeText(value: unknown, maxLength: number, fallback = ''): string {
+  return typeof value === 'string' ? value.trim().slice(0, maxLength) : fallback;
+}
+
 // 1. BenDa ChaT & BenDa 12 Health Endpoints
 app.get('/api/health', (_req: Request, res: Response) => {
   const started = Date.now();
@@ -274,17 +393,17 @@ app.get('/api/health/ready', (_req: Request, res: Response) => {
   res.json({ status: 'ready', checks: { pharmacyDb: { status: 'up' }, totalProducts: liveCatalogProducts.length } });
 });
 
-// 2. BenDa ChaT State
-app.get('/api/state', (_req: Request, res: Response) => {
+// 2. BenDa ChaT State (staff only — contains customer conversations, payments, and audit trail)
+app.get('/api/state', requireStaff, (_req: Request, res: Response) => {
   res.json(serverState);
 });
 
 // 3. Conversations & Messages
-app.get('/api/conversations', (_req: Request, res: Response) => {
+app.get('/api/conversations', requireStaff, (_req: Request, res: Response) => {
   res.json({ items: serverState.conversations });
 });
 
-app.post('/api/conversations/:id/claim', (req: Request, res: Response) => {
+app.post('/api/conversations/:id/claim', requireStaff, (req: Request, res: Response) => {
   const { id } = req.params;
   const { assignee = 'د. مصطفى المرابع - Dr. Moustafa Al-Marabaa (BenDa Admin)' } = req.body;
   const conv = serverState.conversations.find((c: any) => c.id === id);
@@ -302,23 +421,28 @@ app.post('/api/conversations/:id/claim', (req: Request, res: Response) => {
   res.json(conv);
 });
 
+const MESSAGE_TYPES = ['text', 'voice', 'prescription', 'order_quote', 'ai_disclaimer', 'system'];
+const MESSAGE_DIRECTIONS = ['inbound', 'outbound', 'system'];
+
 app.post('/api/conversations/:id/messages', (req: Request, res: Response) => {
   const { id } = req.params;
-  const { message } = req.body;
+  const raw = req.body?.message || {};
   const conv = serverState.conversations.find((c: any) => c.id === id);
   if (!conv) return res.status(404).json({ error: 'conversation_not_found' });
 
   const msg = {
-    id: message?.id || 'msg-' + Date.now(),
-    direction: message?.direction || 'outbound',
-    text: message?.text || '',
-    sender: message?.sender || 'د. مصطفى المرابع (صيدلي إكلينيكي - BenDa ChaT)',
+    id: 'msg-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+    direction: MESSAGE_DIRECTIONS.includes(raw.direction) ? raw.direction : 'outbound',
+    text: sanitizeText(raw.text, 4000),
+    sender: sanitizeText(raw.sender, 120, 'د. مصطفى المرابع (صيدلي إكلينيكي - BenDa ChaT)'),
     at: new Date().toISOString(),
-    type: message?.type || 'text',
-    orderQuote: message?.orderQuote,
-    prescriptionUrl: message?.prescriptionUrl,
-    audioDurationSeconds: message?.audioDurationSeconds,
-    sources: message?.sources
+    type: MESSAGE_TYPES.includes(raw.type) ? raw.type : 'text',
+    orderQuote: raw.orderQuote && typeof raw.orderQuote === 'object' ? raw.orderQuote : undefined,
+    prescriptionUrl: typeof raw.prescriptionUrl === 'string' ? raw.prescriptionUrl.slice(0, 2000) : undefined,
+    audioDurationSeconds: Number.isFinite(Number(raw.audioDurationSeconds))
+      ? Number(raw.audioDurationSeconds)
+      : undefined,
+    sources: Array.isArray(raw.sources) ? raw.sources.slice(0, 10) : undefined
   };
 
   conv.messages.push(msg);
@@ -326,12 +450,12 @@ app.post('/api/conversations/:id/messages', (req: Request, res: Response) => {
   res.status(201).json(msg);
 });
 
-// 4. BenDa 12 Channels
-app.get('/api/channels', (_req: Request, res: Response) => {
+// 4. BenDa 12 Channels (staff only)
+app.get('/api/channels', requireStaff, (_req: Request, res: Response) => {
   res.json({ items: serverState.channels });
 });
 
-app.post('/api/channels/:id/toggle', (req: Request, res: Response) => {
+app.post('/api/channels/:id/toggle', requireStaff, (req: Request, res: Response) => {
   const { id } = req.params;
   const ch = serverState.channels.find((c: any) => c.id === id);
   if (!ch) return res.status(404).json({ error: 'channel_not_found' });
@@ -339,12 +463,12 @@ app.post('/api/channels/:id/toggle', (req: Request, res: Response) => {
   res.json(ch);
 });
 
-// 5. Payments
-app.get('/api/payments', (_req: Request, res: Response) => {
+// 5. Payments (staff only — approving or rejecting a payment changes a paid/unpaid state)
+app.get('/api/payments', requireStaff, (_req: Request, res: Response) => {
   res.json({ items: serverState.payments });
 });
 
-app.post('/api/payments/:id/:action', (req: Request, res: Response) => {
+app.post('/api/payments/:id/:action', requireStaff, (req: Request, res: Response) => {
   const { id, action } = req.params;
   const pay = serverState.payments.find((p: any) => p.id === id);
   if (!pay) return res.status(404).json({ error: 'payment_not_found' });
@@ -358,8 +482,8 @@ app.post('/api/payments/:id/:action', (req: Request, res: Response) => {
   res.json(pay);
 });
 
-// 6. Export
-app.get('/api/data/export', (_req: Request, res: Response) => {
+// 6. Export (staff only — contains patient orders, prescriptions, and license data)
+app.get('/api/data/export', requireStaff, (_req: Request, res: Response) => {
   const exportPayload = {
     state: serverState,
     orders: serverOrders,
@@ -424,10 +548,13 @@ app.get('/api/products', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/products/upload', (req: Request, res: Response) => {
+app.post('/api/products/upload', requireStaff, (req: Request, res: Response) => {
   const { items, mode = 'merge', sourceName = 'كتالوج مرفوع' } = req.body || {};
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: 'no_items_provided' });
+  }
+  if (mode !== 'merge' && mode !== 'replace') {
+    return res.status(400).json({ error: 'invalid_mode' });
   }
 
   const normalized = items.map((row, idx) => normalizeUploadedRow(row, idx, 'up'));
@@ -456,7 +583,7 @@ app.post('/api/products/upload', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/products/load-mosta-pharm', (_req: Request, res: Response) => {
+app.post('/api/products/load-mosta-pharm', requireStaff, (_req: Request, res: Response) => {
   liveCatalogProducts = loadBundledMostaPharmCatalog();
   catalogSourceLabel = 'Mosta_Pharm_Full_Products_Catalog.json';
   res.json({
@@ -474,31 +601,58 @@ app.get('/api/license', (_req: Request, res: Response) => {
   res.json({ license: serverPharmacyLicense });
 });
 
-app.post('/api/license', (req: Request, res: Response) => {
-  const { licenseNumber, holderName, authorityName, governorate, imageDataUrl, fileName } = req.body || {};
-  if (!licenseNumber || !holderName || !imageDataUrl) {
-    return res.status(400).json({ error: 'licenseNumber, holderName, and imageDataUrl are required' });
+app.post('/api/license', requireStaff, (req: Request, res: Response) => {
+  const body = req.body || {};
+  const licenseNumber = sanitizeText(body.licenseNumber, 64);
+  const holderName = sanitizeText(body.holderName, 160);
+  const authorityName = sanitizeText(body.authorityName, 160, 'هيئة الدواء المصرية (EDA)');
+  const governorate = sanitizeText(body.governorate, 80, 'جمهورية مصر العربية');
+  const imageDataUrl = typeof body.imageDataUrl === 'string' ? body.imageDataUrl : '';
+  const fileName = sanitizeText(body.fileName, 200, 'pharmacy-license');
+  if (!licenseNumber || !holderName || !/^data:image\/[a-zA-Z0-9.+-]+;base64,/.test(imageDataUrl)) {
+    return res
+      .status(400)
+      .json({ error: 'licenseNumber, holderName, and a valid image data URL are required' });
   }
   serverPharmacyLicense = {
-    licenseNumber: String(licenseNumber).trim(),
-    holderName: String(holderName).trim(),
-    authorityName: String(authorityName || 'هيئة الدواء المصرية (EDA)').trim(),
-    governorate: String(governorate || 'جمهورية مصر العربية').trim(),
-    imageDataUrl: String(imageDataUrl),
-    fileName: String(fileName || 'pharmacy-license'),
+    licenseNumber,
+    holderName,
+    authorityName,
+    governorate,
+    imageDataUrl,
+    fileName,
     uploadedAt: new Date().toISOString()
   };
   res.status(201).json({ license: serverPharmacyLicense });
 });
 
-app.delete('/api/license', (_req: Request, res: Response) => {
+app.delete('/api/license', requireStaff, (_req: Request, res: Response) => {
   serverPharmacyLicense = null;
   res.json({ ok: true });
 });
 
 // 9. Orders Tracking & Prescriptions
-app.get('/api/orders', (req: Request, res: Response) => {
-  const q = String(req.query.q || '').trim().toLowerCase();
+// Staff can browse every order. Guests can only resolve a single order by exact order ID or exact phone number.
+app.get('/api/orders', async (req: Request, res: Response) => {
+  const staff = await getStaffIdentity(req);
+  const rawQuery = String(req.query.q || '').trim();
+  const q = rawQuery.toLowerCase();
+
+  if (!staff) {
+    const digits = rawQuery.replace(/\D/g, '');
+    const byId = q.length >= 6;
+    const byPhone = digits.length >= 8;
+    if (!byId && !byPhone) {
+      return res.status(401).json({ error: 'staff_authentication_required' });
+    }
+    const matches = serverOrders.filter(
+      (o) =>
+        (byId && o.id.toLowerCase() === q) ||
+        (byPhone && o.customerPhone.replace(/\D/g, '') === digits)
+    );
+    return res.json({ orders: matches.slice(0, 5) });
+  }
+
   let orders = serverOrders;
   if (q) {
     orders = serverOrders.filter(
@@ -521,10 +675,66 @@ app.get('/api/orders/:id', (req: Request, res: Response) => {
   res.json(order);
 });
 
+// Prices, fees, coupons and totals are authoritative on the server; client-sent totals are ignored.
 app.post('/api/orders', (req: Request, res: Response) => {
+  const body = req.body || {};
+  const rawItems: unknown[] = Array.isArray(body.items) ? body.items.slice(0, MAX_ORDER_ITEMS) : [];
+  if (rawItems.length === 0) {
+    return res.status(400).json({ error: 'order_items_required' });
+  }
+
+  const items: Order['items'] = [];
+  let subtotal = 0;
+  for (const raw of rawItems) {
+    const item = raw as { product?: { id?: unknown; sku?: unknown }; quantity?: unknown };
+    const quantity = Math.trunc(Number(item?.quantity));
+    if (!Number.isFinite(quantity) || quantity < 1) {
+      return res.status(400).json({ error: 'invalid_item_quantity' });
+    }
+    const productId = String(item?.product?.id || '');
+    const sku = String(item?.product?.sku || '');
+    const product = liveCatalogProducts.find(
+      (p) => (productId && p.id === productId) || (sku && p.sku === sku)
+    );
+    if (!product) {
+      return res.status(400).json({ error: 'unknown_product', productId });
+    }
+    const cappedQuantity = Math.min(quantity, MAX_ITEM_QUANTITY);
+    subtotal += product.price * cappedQuantity;
+    items.push({ product, quantity: cappedQuantity });
+  }
+  subtotal = roundMoney(subtotal);
+
+  const address = sanitizeText(body.address, 300);
+  const isPickup = address.startsWith('استلام من:');
+  const deliveryFee = isPickup ? 0 : subtotal > 350 ? 0 : 25;
+  const couponCode = sanitizeText(body.couponCode, 32).toUpperCase();
+  const discount = Math.round(subtotal * (COUPON_RATES[couponCode] || 0));
+  const total = roundMoney(Math.max(0, subtotal - discount + deliveryFee));
+  const paymentMethod: Order['paymentMethod'] = PAYMENT_METHODS.includes(body.paymentMethod)
+    ? body.paymentMethod
+    : 'cash_on_delivery';
+
+  let orderId = 'BND-' + Math.floor(10000 + Math.random() * 90000);
+  while (serverOrders.some((o) => o.id === orderId)) {
+    orderId = 'BND-' + Math.floor(10000 + Math.random() * 90000);
+  }
+
   const newOrder: Order = {
-    id: req.body?.id || 'BND-' + Math.floor(10000 + Math.random() * 90000),
-    ...req.body,
+    id: orderId,
+    userId: sanitizeText(body.userId, 128) || undefined,
+    customerName: sanitizeText(body.customerName, 120, 'عميل صيدليات البنداري'),
+    customerPhone: sanitizeText(body.customerPhone, 30),
+    address,
+    governorate: sanitizeText(body.governorate, 80),
+    branchName: sanitizeText(body.branchName, 120),
+    items,
+    subtotal,
+    deliveryFee,
+    discount,
+    total,
+    couponCode: couponCode || undefined,
+    paymentMethod,
     status: 'received',
     estimatedDeliveryMinutes: 35,
     createdAt: new Date().toISOString(),
@@ -534,7 +744,7 @@ app.post('/api/orders', (req: Request, res: Response) => {
   res.status(201).json(newOrder);
 });
 
-app.patch('/api/orders/:id/status', (req: Request, res: Response) => {
+app.patch('/api/orders/:id/status', requireStaff, (req: Request, res: Response) => {
   const target = String(req.params.id).trim().toLowerCase();
   const { status, courierNote } = req.body || {};
   const order = serverOrders.find(
@@ -555,10 +765,23 @@ app.patch('/api/orders/:id/status', (req: Request, res: Response) => {
 });
 
 app.post('/api/prescriptions', (req: Request, res: Response) => {
+  const body = req.body || {};
   const newRx = {
-    id: req.body?.id || 'BND-RX-' + Math.floor(1000 + Math.random() * 9000),
-    ...req.body,
-    status: 'received',
+    id: 'BND-RX-' + Math.floor(1000 + Math.random() * 9000),
+    userId: sanitizeText(body.userId, 128) || undefined,
+    patientName: sanitizeText(body.patientName, 120),
+    patientPhone: sanitizeText(body.patientPhone, 30),
+    address: sanitizeText(body.address, 300),
+    governorate: sanitizeText(body.governorate, 80),
+    notes: sanitizeText(body.notes, 1000) || undefined,
+    insuranceProvider: sanitizeText(body.insuranceProvider, 120) || undefined,
+    insuranceCardNumber: sanitizeText(body.insuranceCardNumber, 64) || undefined,
+    prescriptionImageName: sanitizeText(body.prescriptionImageName, 200),
+    prescriptionImageData:
+      typeof body.prescriptionImageData === 'string'
+        ? body.prescriptionImageData.slice(0, 4000000)
+        : undefined,
+    status: 'received' as const,
     createdAt: new Date().toISOString(),
     totalEstimate: 350.0
   };
@@ -568,7 +791,7 @@ app.post('/api/prescriptions', (req: Request, res: Response) => {
 
 // 10. AI Pharmacist Copilot powered by Gemini 3.8 Flash + Google Search Grounding
 app.post('/api/ai/chat', async (req: Request, res: Response) => {
-  const { query } = req.body || {};
+  const query = sanitizeText(req.body?.query, 2000);
   if (!query) return res.status(400).json({ error: 'Query is required' });
 
   try {
@@ -618,8 +841,12 @@ app.post('/api/ai/chat', async (req: Request, res: Response) => {
 
 // 11. Google Maps Grounding Endpoint for Nearest Branch / Pharmacy Guidance
 app.post('/api/ai/maps', async (req: Request, res: Response) => {
-  const { query, lat, lng } = req.body || {};
-  const userQuery = String(query || 'أقرب فرع صيدليات البنداري في طنطا أو المهندسين الجيزة');
+  const { lat, lng } = req.body || {};
+  const userQuery = sanitizeText(
+    req.body?.query,
+    500,
+    'أقرب فرع صيدليات البنداري في طنطا أو المهندسين الجيزة'
+  );
 
   try {
     if (aiClient) {
