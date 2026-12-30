@@ -7,7 +7,7 @@
   "functions": {
     "api/**/*.ts": {
       "includeFiles": "public/assets/aistudio/Mosta_Pharm_Full_Products_Catalog_73abe69d.json",
-      "excludeFiles": "{dist/**,node_modules/vite/**,node_modules/@esbuild/**,node_modules/rolldown/**,node_modules/tsx/**,node_modules/jiti/**,node_modules/postcss/**,node_modules/esbuild/**}",
+      "excludeFiles": "{dist/**,node_modules/vite/dist/**,node_modules/vite/bin/**,node_modules/@esbuild/**,node_modules/rolldown/**,node_modules/tsx/**,node_modules/jiti/**,node_modules/postcss/**,node_modules/esbuild/**}",
       "maxDuration": 60,
       "memory": 1024
     }
