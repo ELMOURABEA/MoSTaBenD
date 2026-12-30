@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, lazy, Suspense } from 'react';
 import {
   Pill, Upload, MessageSquare, BookOpen, PackageCheck,
   FileSpreadsheet, Radio, ChevronRight, ChevronLeft, Mic, FileCheck
@@ -21,7 +21,6 @@ import { CartDrawer } from './components/CartDrawer';
 import { OrderTrackerModal } from './components/OrderTrackerModal';
 import { BranchesModal } from './components/BranchesModal';
 import { MostaChatPlugin } from './components/MostaChatPlugin';
-import { MostaOpsPortal } from './components/MostaOpsPortal';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { FloatingChatIcons } from './components/FloatingChatIcons';
 import { CampaignAdsGallery } from './components/CampaignAdsGallery';
@@ -30,9 +29,16 @@ import { MedicalEncyclopediaModal } from './components/MedicalEncyclopediaModal'
 import { LegalPoliciesModal } from './components/LegalPoliciesModal';
 import { BrandDirectorySection } from './components/BrandDirectorySection';
 import { Footer } from './components/Footer';
-import { CatalogUploadModal } from './components/CatalogUploadModal';
 import { BenDa12Modal } from './components/BenDa12Modal';
 import { LiveVoiceModal } from './components/LiveVoiceModal';
+
+// Staff-only tooling (spreadsheet parsing, catalog upload) stays out of the storefront bundle.
+const MostaOpsPortal = lazy(() =>
+  import('./components/MostaOpsPortal').then((m) => ({ default: m.MostaOpsPortal }))
+);
+const CatalogUploadModal = lazy(() =>
+  import('./components/CatalogUploadModal').then((m) => ({ default: m.CatalogUploadModal }))
+);
 
 function StorefrontContent() {
   const { license } = useLicense();
@@ -166,10 +172,12 @@ function StorefrontContent() {
 
   if (showTeamPortal) {
     return (
-      <MostaOpsPortal
-        onBackToStore={() => setShowTeamPortal(false)}
-        onCatalogUpdated={() => loadProducts(searchTerm, selectedCategory, 1)}
-      />
+      <Suspense fallback={null}>
+        <MostaOpsPortal
+          onBackToStore={() => setShowTeamPortal(false)}
+          onCatalogUpdated={() => loadProducts(searchTerm, selectedCategory, 1)}
+        />
+      </Suspense>
     );
   }
 
@@ -720,13 +728,15 @@ function StorefrontContent() {
       />
 
       {isStaff && (
-        <CatalogUploadModal
-          isOpen={isCatalogUploadOpen}
-          onClose={() => setIsCatalogUploadOpen(false)}
-          currentTotal={catalogTotal}
-          currentSource={catalogSource}
-          onCatalogUpdated={() => loadProducts(searchTerm, selectedCategory, 1)}
-        />
+        <Suspense fallback={null}>
+          <CatalogUploadModal
+            isOpen={isCatalogUploadOpen}
+            onClose={() => setIsCatalogUploadOpen(false)}
+            currentTotal={catalogTotal}
+            currentSource={catalogSource}
+            onCatalogUpdated={() => loadProducts(searchTerm, selectedCategory, 1)}
+          />
+        </Suspense>
       )}
 
       <BenDa12Modal

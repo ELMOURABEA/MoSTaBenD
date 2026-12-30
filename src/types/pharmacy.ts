@@ -61,6 +61,7 @@ export interface Order {
   deliveryFee: number;
   discount: number;
   total: number;
+  couponCode?: string;
   paymentMethod: 'cash_on_delivery' | 'credit_card' | 'instapay_vodafone' | 'insurance';
   status: 'received' | 'pharmacy_review' | 'preparing' | 'out_for_delivery' | 'delivered';
   estimatedDeliveryMinutes: number;

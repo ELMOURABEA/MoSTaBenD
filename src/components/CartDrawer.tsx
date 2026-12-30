@@ -86,6 +86,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         deliveryFee,
         discount,
         total,
+        couponCode: couponApplied ? couponCode.trim().toUpperCase() : undefined,
         paymentMethod
       });
 

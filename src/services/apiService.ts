@@ -1,6 +1,21 @@
 import { initialBenDaState, catalogProducts } from '../data/pharmacyData';
 import { BenDaState, Conversation, ChatMessage, ChatChannel, PaymentRecord, ChannelType, GroundingSource } from '../types/chat';
 import { Order, PrescriptionOrder, Product, PharmacyLicense } from '../types/pharmacy';
+import { auth } from '../lib/firebase';
+
+// Attaches the signed-in Firebase ID token so staff-only API routes can verify the caller.
+async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  const user = auth.currentUser;
+  if (user) {
+    try {
+      headers.set('Authorization', `Bearer ${await user.getIdToken()}`);
+    } catch {
+      // Token refresh failed; the request proceeds unauthenticated and the API fails closed.
+    }
+  }
+  return fetch(input, { ...init, headers });
+}
 
 const STORAGE_KEY_STATE = 'benda_chat_bendary_state_v2';
 const STORAGE_KEY_ORDERS = 'bendary_orders_v1';
@@ -93,7 +108,7 @@ export interface ProductsPageResult {
 export const apiService = {
   async getState(): Promise<BenDaState> {
     try {
-      const res = await fetch('/api/state');
+      const res = await apiFetch('/api/state');
       if (res.ok) {
         const data = await res.json();
         saveLocalState(data);
@@ -107,7 +122,7 @@ export const apiService = {
 
   async getHealth() {
     try {
-      const res = await fetch('/api/health');
+      const res = await apiFetch('/api/health');
       if (res.ok) return await res.json();
     } catch {
       // Return offline summary
@@ -139,7 +154,7 @@ export const apiService = {
     if (params.limit) search.set('limit', String(params.limit));
 
     try {
-      const res = await fetch(`/api/products?${search.toString()}`);
+      const res = await apiFetch(`/api/products?${search.toString()}`);
       if (res.ok) {
         return await res.json();
       }
@@ -166,7 +181,7 @@ export const apiService = {
     mode: 'merge' | 'replace' = 'merge',
     sourceName = 'كتالوج مرفوع'
   ): Promise<{ importedCount: number; catalogTotal: number; source: string }> {
-    const res = await fetch('/api/products/upload', {
+    const res = await apiFetch('/api/products/upload', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ items, mode, sourceName })
@@ -176,7 +191,7 @@ export const apiService = {
   },
 
   async loadFullMostaPharmCatalog(): Promise<{ catalogTotal: number; source: string }> {
-    const res = await fetch('/api/products/load-mosta-pharm', { method: 'POST' });
+    const res = await apiFetch('/api/products/load-mosta-pharm', { method: 'POST' });
     if (!res.ok) throw new Error('تعذر تحميل كتالوج Mosta Pharm الكامل');
     return await res.json();
   },
@@ -199,7 +214,7 @@ export const apiService = {
     };
 
     try {
-      const res = await fetch(`/api/conversations/${conversationId}/messages`, {
+      const res = await apiFetch(`/api/conversations/${conversationId}/messages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: newMsg })
@@ -224,7 +239,7 @@ export const apiService = {
     assigneeName: string = 'د. مصطفى المرابع (BenDa Admin)'
   ): Promise<Conversation | null> {
     try {
-      const res = await fetch(`/api/conversations/${conversationId}/claim`, {
+      const res = await apiFetch(`/api/conversations/${conversationId}/claim`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ assignee: assigneeName })
@@ -254,7 +269,7 @@ export const apiService = {
 
   async toggleChannel(channelId: string): Promise<ChatChannel | null> {
     try {
-      const res = await fetch(`/api/channels/${channelId}/toggle`, { method: 'POST' });
+      const res = await apiFetch(`/api/channels/${channelId}/toggle`, { method: 'POST' });
       if (res.ok) return await res.json();
     } catch {
       // Fallback
@@ -310,7 +325,7 @@ export const apiService = {
     conversationHistory: ChatMessage[] = []
   ): Promise<{ reply: string; sources: GroundingSource[] }> {
     try {
-      const res = await fetch('/api/ai/chat', {
+      const res = await apiFetch('/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query, history: conversationHistory.slice(-5) })
@@ -334,7 +349,7 @@ export const apiService = {
     lng?: number
   ): Promise<{ reply: string; places: GroundingSource[] }> {
     try {
-      const res = await fetch('/api/ai/maps', {
+      const res = await apiFetch('/api/ai/maps', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query, lat, lng })
@@ -363,7 +378,7 @@ export const apiService = {
     };
 
     try {
-      const res = await fetch('/api/prescriptions', {
+      const res = await apiFetch('/api/prescriptions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newPrescription)
@@ -396,7 +411,7 @@ export const apiService = {
     };
 
     try {
-      const res = await fetch('/api/orders', {
+      const res = await apiFetch('/api/orders', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newOrder)
@@ -420,7 +435,7 @@ export const apiService = {
   async getOrders(queryStr?: string): Promise<Order[]> {
     try {
       const url = queryStr ? `/api/orders?q=${encodeURIComponent(queryStr)}` : '/api/orders';
-      const res = await fetch(url);
+      const res = await apiFetch(url);
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.orders)) {
@@ -447,7 +462,7 @@ export const apiService = {
     if (!clean) return null;
 
     try {
-      const res = await fetch(`/api/orders/${encodeURIComponent(clean)}`);
+      const res = await apiFetch(`/api/orders/${encodeURIComponent(clean)}`);
       if (res.ok) return await res.json();
       const list = await this.getOrders(clean);
       if (list.length > 0) return list[0];
@@ -476,7 +491,7 @@ export const apiService = {
     courierNote?: string
   ): Promise<Order | null> {
     try {
-      const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/status`, {
+      const res = await apiFetch(`/api/orders/${encodeURIComponent(orderId)}/status`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status, courierNote })
@@ -509,7 +524,7 @@ export const apiService = {
 
   async getLicense(): Promise<PharmacyLicense | null> {
     try {
-      const res = await fetch('/api/license');
+      const res = await apiFetch('/api/license');
       if (res.ok) {
         const data = await res.json();
         return data.license || null;
@@ -521,7 +536,7 @@ export const apiService = {
   },
 
   async saveLicense(license: PharmacyLicense): Promise<PharmacyLicense> {
-    const res = await fetch('/api/license', {
+    const res = await apiFetch('/api/license', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(license)
@@ -535,7 +550,7 @@ export const apiService = {
 
   async updatePaymentStatus(paymentId: string, action: 'approve' | 'reject'): Promise<PaymentRecord | null> {
     try {
-      const res = await fetch(`/api/payments/${paymentId}/${action}`, { method: 'POST' });
+      const res = await apiFetch(`/api/payments/${paymentId}/${action}`, { method: 'POST' });
       if (res.ok) return await res.json();
     } catch {
       // Fallback
